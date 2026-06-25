@@ -17,8 +17,53 @@ from mcp.server.fastmcp import FastMCP
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Security configuration (local-only deployment)
+#
+# This server is intentionally local-only. It addresses:
+#   * Unauthorized access (ASRC High): network transports (sse / streamable-http)
+#     may only bind to a loopback address. Binding to any externally reachable
+#     address is refused at startup, so the service can never be exposed to the
+#     network.
+#   * Plaintext credential exposure (Medium): because traffic never leaves the
+#     host (stdio pipe or loopback socket), there is no network path on which
+#     the database credentials passed to the tools could be sniffed.
+# ---------------------------------------------------------------------------
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1"}
+
+# Default transport is stdio: a local pipe with no network port at all.
+SERVER_TRANSPORT = os.getenv("SERVER_TRANSPORT", "stdio").strip().lower()
+# Bind address for network transports. Forced to loopback (see enforce_security_policy).
+SERVER_HOST = os.getenv("SERVER_HOST", "127.0.0.1").strip()
+SERVER_PORT = int(os.getenv("SERVER_PORT", "8002"))
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower() in LOOPBACK_HOSTS
+
+
+def enforce_security_policy() -> None:
+    """Fail closed unless the server is confined to the local host.
+
+    stdio has no network endpoint and is always allowed. Network transports
+    (sse / streamable-http) may only bind to a loopback address; any other
+    bind address is refused so the server cannot be exposed to the network.
+    """
+    if SERVER_TRANSPORT == "stdio":
+        return
+
+    if not _is_loopback_host(SERVER_HOST):
+        raise SystemExit(
+            f"Refusing to start: this server is local-only, but SERVER_HOST="
+            f"'{SERVER_HOST}' is not a loopback address. Use stdio transport, "
+            f"or bind to 127.0.0.1."
+        )
+
+
 mcp = FastMCP(
-    name="dts-mcp-server"
+    name="dts-mcp-server",
+    host=SERVER_HOST,
+    port=SERVER_PORT
 )
 
 g_db_list = '''{
@@ -251,8 +296,10 @@ async def describe_dts_job_detail(
 
 
 def main():
+    # Fail closed before opening any socket.
+    enforce_security_policy()
     print("Hello from alibabacloud-dts-mcp-server!")
-    mcp.run(transport=os.getenv('SERVER_TRANSPORT', 'stdio'))
+    mcp.run(transport=SERVER_TRANSPORT)
 
 
 if __name__ == '__main__':
